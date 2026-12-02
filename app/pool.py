@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from typing import Optional
 
 import psycopg
+from psycopg import sql
 from psycopg.pq import TransactionStatus
 
 logger = logging.getLogger("report.pool")
@@ -32,6 +33,7 @@ class PooledConnection:
         self.conn = conn
         self.conn_no = conn_no              # stable logical id (1 or 2)
         self.backend_pid: Optional[int] = None
+        self.application_name: Optional[str] = None  # request marker currently set
         self.prepared_caliber: Optional[int] = None  # caliber version prepared
         self.executions = 0                 # EXECUTE count on this connection
         self.prepares = 0                   # PREPARE count on this connection
@@ -40,6 +42,19 @@ class PooledConnection:
         cur = await self.conn.execute("SELECT pg_backend_pid()")
         row = await cur.fetchone()
         self.backend_pid = row[0]
+
+    async def mark_request_marker(self, request_id: str) -> None:
+        """Tag the physical backend with the owning request number.
+
+        The marker shows up in ``pg_stat_activity.application_name`` and in
+        lock chains, giving a second identity anchor alongside the captured
+        backend PID. The next borrower overwrites it.
+        """
+        marker = f"daily-report req={request_id}"
+        await self.conn.execute(
+            sql.SQL("SET application_name = {}").format(sql.Literal(marker))
+        )
+        self.application_name = marker
 
     async def deallocate_all(self) -> None:
         if self.prepared_caliber is not None:
@@ -55,6 +70,7 @@ class PooledConnection:
         return {
             "conn_no": self.conn_no,
             "backend_pid": self.backend_pid,
+            "application_name": self.application_name,
             "prepared_caliber": self.prepared_caliber,
             "prepares": self.prepares,
             "executions": self.executions,

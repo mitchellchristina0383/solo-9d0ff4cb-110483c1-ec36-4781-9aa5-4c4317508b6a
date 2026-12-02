@@ -4,11 +4,12 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, Optional
 
 from psycopg import sql
 
 from .calibers import Caliber
+from .diagnostics import RequestRecord, RequestRegistry
 from .pool import PooledConnection, TwoConnectionPool
 
 logger = logging.getLogger("report.service")
@@ -57,8 +58,20 @@ async def run_report(
     site_code: str,
     delay_ms: int = 0,
     fail: bool = False,
+    request_id: Optional[str] = None,
+    record: Optional[RequestRecord] = None,
+    registry: Optional[RequestRegistry] = None,
 ) -> ReportResult:
     async with pool.acquire() as pc:
+        # Bind this request to the exact physical backend it checked out and
+        # tag that backend's application_name with the request number. Both
+        # anchors make later lock-chain sampling attributable to this request
+        # even after the connection is returned/reused/reconnected.
+        if request_id:
+            await pc.mark_request_marker(request_id)
+        if record is not None and registry is not None:
+            registry.mark_running(record, pc)
+
         reused = await _ensure_prepared(pc, caliber)
 
         if delay_ms:
